@@ -122,8 +122,24 @@ def tg_send(photo, caption):
     return r.get("ok")
 
 
+def daily_styles():
+    """Fresh palettes/layouts researched daily by the Cloudflare scout (self-upgrade)."""
+    global PALETTES, STYLES
+    try:
+        o = requests.get(SCOUT.replace("/topics", "/styles"), timeout=60).json()
+        new = [(p["dark"], p["accent"], p["text"]) for p in o.get("palettes", [])]
+        if new:
+            PALETTES = new + PALETTES[:3]
+        lay = [l for l in o.get("layouts", []) if l in STYLES]
+        if len(lay) >= 2:
+            STYLES = lay
+    except Exception:
+        pass
+
+
 def main():
     st = load_state()
+    daily_styles()
     try:
         topics = requests.get(SCOUT, timeout=20).json()
     except Exception:
@@ -131,7 +147,7 @@ def main():
     made = 0
     for t in topics:
         key = (t.get("link") or t.get("title") or "")[:200]
-        if key in st["done"] or made >= 2:
+        if key in st["done"] or made >= 2 or (t.get("score") or 0) < 8:
             continue
         st["done"] = (st["done"] + [key])[-300:]
         if not get_photo(t.get("link", ""), "/tmp/photo.jpg"):
