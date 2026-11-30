@@ -3,9 +3,14 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      req:
+        description: on-demand topic JSON from /poster
+        required: false
+        default: ""
 permissions:
   contents: write
-concurrency: { group: poster, cancel-in-progress: false }
+concurrency: { group: "poster-${{ github.event_name }}", cancel-in-progress: false }
 jobs:
   make:
     runs-on: ubuntu-latest
@@ -18,6 +23,7 @@ jobs:
         env:
           TG_TOKEN: ${{ secrets.TG_TOKEN }}
           CHAT_ID: "8820031174"
+          REQ: ${{ github.event.inputs.req }}
       - run: |
           git config user.name cricvana-bot; git config user.email bot@cricvana
-          git add state.json && git commit -m "state" && git push || true
+          git add state.json && git commit -m "state" && (git pull --rebase -X theirs || true) && git push || true
