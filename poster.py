@@ -6,7 +6,7 @@ import json, os, re, subprocess, random, html, requests, datetime
 SCOUT = "https://cricvana-scout.cricvana.workers.dev/topics"
 TG = f"https://api.telegram.org/bot{os.environ['TG_TOKEN']}"
 CHAT = os.environ["CHAT_ID"]
-F = {k: os.path.abspath(v) for k, v in
+F = {k: os.path.abspath(v if os.path.exists(v) else f"fonts/{v}") for k, v in
      {"anton": "Anton-Regular.ttf", "bebas": "BebasNeue-Regular.ttf", "oswald": "Oswald.ttf"}.items()}
 UA = {"user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124 Safari/537.36"}
 
@@ -109,14 +109,36 @@ def build(t, photo, style, pal, out):
         ss = 260 if style == "bignumber" else 170
         txt(ss, F["anton"], acc, stat, "/tmp/stat.png")
         sh(base, "/tmp/stat.png", "-gravity", "southeast", "-geometry", f"+60+{y_head+hh+10 if style!='bignumber' else y_head}", "-composite", base)
+    add_logo(base, style)
     sh(base, "-quality", "92", out)
+
+
+def add_logo(base, style):
+    """Place the Cricvana logo where it fits best: the calmer/darker free corner, sized to the style."""
+    logo = os.path.abspath("logo.png")
+    if not os.path.exists(logo):
+        return
+    size = {"magazine": 150, "bignumber": 120, "split": 130}.get(style, 125)
+    sh(logo, "-resize", f"{size}x{size}", "(", "+clone", "-background", "black", "-shadow", "60x6+0+4", ")",
+       "+swap", "-background", "none", "-layers", "merge", "+repage", "/tmp/logo_s.png")
+    # candidate spots: top-right, or right-middle above the stat (never over headline/brand)
+    spots = {"top-right": ("northeast", 50, 45)}
+    if style == "split":
+        spots["mid-right"] = ("northeast", 50, 1350 * 0.62 + 30)
+    best, bv = None, 9e9
+    for k, (g, x, y) in spots.items():
+        crop = f"{size}x{size}+{1080 - x - size}+{int(y)}"
+        v = float(subprocess.check_output(["convert", base, "-crop", crop, "-colorspace", "gray",
+                  "-format", "%[fx:standard_deviation*3+mean]", "info:"]).decode())
+        if v < bv:
+            best, bv = (g, x, int(y)), v
+    g, x, y = best
+    sh(base, "/tmp/logo_s.png", "-gravity", g, "-geometry", f"+{x}+{y}", "-composite", base)
 
 
 def tg_send(photo, caption):
     r = requests.post(f"{TG}/sendPhoto", data={"chat_id": CHAT, "disable_notification": True, "caption": "🤖 Auto poster"}, files={"photo": open(photo, "rb")}, timeout=60).json()
     if r.get("ok"):
-        mid = r["result"]["message_id"]
-        requests.post(f"{TG}/pinChatMessage", data={"chat_id": CHAT, "message_id": mid, "disable_notification": True}, timeout=30)
         requests.post(f"{TG}/sendMessage", data={"chat_id": CHAT, "parse_mode": "HTML", "disable_notification": True,
                       "text": "<pre>" + html.escape(caption) + "</pre>"}, timeout=30)
     return r.get("ok")
