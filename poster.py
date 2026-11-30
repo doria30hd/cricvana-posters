@@ -1,6 +1,6 @@
 """Cricvana auto poster: reads fresh topics from the Cloudflare scout, takes the real photo
 from the news article itself (og:image), builds a premium poster with ImageMagick in a
-different style each time, sends it to the Cricvana Poster bot with a copyable caption, and pins it."""
+different style each time, sends it to the Cricvana Poster bot with the caption attached (one tap copies it). Also makes on-demand posters for the /poster command (REQ env)."""
 import json, os, re, subprocess, random, html, requests, datetime
 
 SCOUT = "https://cricvana-scout.cricvana.workers.dev/topics"
@@ -136,12 +136,20 @@ def add_logo(base, style):
     sh(base, "/tmp/logo_s.png", "-gravity", g, "-geometry", f"+{x}+{y}", "-composite", base)
 
 
-def tg_send(photo, caption):
-    r = requests.post(f"{TG}/sendPhoto", data={"chat_id": CHAT, "disable_notification": True, "caption": "🤖 Auto poster"}, files={"photo": open(photo, "rb")}, timeout=60).json()
-    if r.get("ok"):
-        requests.post(f"{TG}/sendMessage", data={"chat_id": CHAT, "parse_mode": "HTML", "disable_notification": True,
-                      "text": "<pre>" + html.escape(caption) + "</pre>"}, timeout=30)
+def tg_send(photo, caption, silent=True):
+    """One message: photo + caption attached. Whole caption is one <code> block, so one tap copies it."""
+    cap = caption.strip()
+    while len(html.escape(cap)) > 1000:
+        cap = cap[:-20]
+    r = requests.post(f"{TG}/sendPhoto", data={"chat_id": CHAT, "disable_notification": silent, "parse_mode": "HTML",
+                      "caption": "<code>" + html.escape(cap) + "</code>"}, files={"photo": open(photo, "rb")}, timeout=60).json()
+    if not r.get("ok"):
+        print("tg fail", r)
     return r.get("ok")
+
+
+def tg_text(text):
+    requests.post(f"{TG}/sendMessage", data={"chat_id": CHAT, "text": text}, timeout=30)
 
 
 def daily_styles():
@@ -159,9 +167,41 @@ def daily_styles():
         pass
 
 
+def make_one(t, st, out, silent):
+    links = [l for l in ([t.get("link")] + (t.get("links") or [])) if l]
+    link = next((l for l in links if get_photo(l, "/tmp/photo.jpg")), None)
+    if not link:
+        return False
+    style = random.choice([s for s in STYLES if s != st["last_style"]])
+    pi = random.choice([i for i in range(len(PALETTES)) if i != st["last_pal"]])
+    try:
+        build(t, "/tmp/photo.jpg", style, PALETTES[pi], out)
+    except Exception as e:
+        print("build failed", e)
+        return False
+    src = re.sub(r"^www\.|^sports\.", "", (re.findall(r"https?://([^/]+)", link) or [""])[0])
+    cap = (t.get("caption") or "").strip() + (f"\n\nPhoto: {src}" if src else "")
+    if tg_send(out, cap, silent):
+        st["last_style"], st["last_pal"] = style, pi
+        return True
+    return False
+
+
 def main():
     st = load_state()
     daily_styles()
+    req = os.environ.get("REQ", "").strip()
+    if req:  # on-demand poster from the /poster command: notify, not silent
+        try:
+            t = json.loads(req)
+        except Exception:
+            t = None
+        ok = bool(t) and make_one(t, st, "/tmp/poster_req.jpg", silent=False)
+        if not ok:
+            tg_text("😕 Is topic ki achhi asli photo nahi mili, poster nahi ban paya. Thoda alag topic try karo ya /poster bina topic ke bhejo.")
+        json.dump(st, open("state.json", "w"))
+        print("request", ok)
+        return
     try:
         topics = requests.get(SCOUT, timeout=20).json()
     except Exception:
@@ -172,21 +212,8 @@ def main():
         if key in st["done"] or made >= 2 or (t.get("score") or 0) < 8:
             continue
         st["done"] = (st["done"] + [key])[-300:]
-        if not get_photo(t.get("link", ""), "/tmp/photo.jpg"):
-            continue
-        style = random.choice([s for s in STYLES if s != st["last_style"]])
-        pi = random.choice([i for i in range(len(PALETTES)) if i != st["last_pal"]])
-        out = f"/tmp/poster_{made}.jpg"
-        try:
-            build(t, "/tmp/photo.jpg", style, PALETTES[pi], out)
-        except Exception as e:
-            print("build failed", e)
-            continue
-        src = re.sub(r"^www\.|^sports\.", "", (re.findall(r"https?://([^/]+)", t.get("link", "")) or [""])[0])
-        cap = (t.get("caption") or "").strip() + (f"\n\nPhoto: {src}" if src else "")
-        if tg_send(out, cap):
+        if make_one(t, st, f"/tmp/poster_{made}.jpg", silent=True):
             made += 1
-            st["last_style"], st["last_pal"] = style, pi
     json.dump(st, open("state.json", "w"))
     print("made", made)
 
