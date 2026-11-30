@@ -1,0 +1,23 @@
+name: Cricvana posters
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: { group: poster, cancel-in-progress: false }
+jobs:
+  make:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get -qq install -y imagemagick >/dev/null
+      - run: pip -q install requests
+      - run: python poster.py
+        env:
+          TG_TOKEN: ${{ secrets.TG_TOKEN }}
+          CHAT_ID: "8820031174"
+      - run: |
+          git config user.name cricvana-bot; git config user.email bot@cricvana
+          git add state.json && git commit -m "state" && git push || true
